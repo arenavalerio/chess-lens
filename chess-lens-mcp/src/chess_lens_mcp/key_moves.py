@@ -84,16 +84,18 @@ async def build_key_move_evidence(
             "ply": ply["ply"],
             "best_move": best_scored["pv"][0],
             "best_eval": _key_move_eval_from_scored(best_scored),
+            "best_pv": best_scored["pv"][:6],
+            "legal_moves": boards[index].legal_moves.count(),
         }
         if len(before_analysis) >= 2:
-            record["second_eval"] = _key_move_eval_from_scored(
-                _score_search_info(before_analysis[1], chess.WHITE)
-            )
+            second_scored = _score_search_info(before_analysis[1], chess.WHITE)
+            record["second_eval"] = _key_move_eval_from_scored(second_scored)
+            record["second_pv"] = second_scored["pv"][:6]
         after_analysis = analyses[index + 1]
         if after_analysis:
-            record["played_eval"] = _key_move_eval_from_scored(
-                _score_search_info(after_analysis[0], chess.WHITE)
-            )
+            played_scored = _score_search_info(after_analysis[0], chess.WHITE)
+            record["played_eval"] = _key_move_eval_from_scored(played_scored)
+            record["played_pv"] = played_scored["pv"][:6]
         else:
             record["played_eval"] = _terminal_key_move_played_eval(
                 boards[index + 1], ply["mover"]
@@ -308,36 +310,54 @@ async def _attach_key_move_hce(
     """Compute baseline/played/best HCE comparisons for selected plies in one batch."""
     plies_by_number = {ply["ply"]: ply for ply in parsed["plies"]}
     records_by_number = {record["ply"]: record for record in records}
-
     jobs: list[str] = []
-    layout: list[tuple[dict[str, Any], str, chess.Board]] = []
+    boards: list[chess.Board] = []
+    job_index_by_fen: dict[str, int] = {}
+    layout: list[tuple[dict[str, Any], str, int]] = []
+
+    def enqueue(board: chess.Board, command: str | None = None) -> int:
+        fen = board.fen()
+        index = job_index_by_fen.get(fen)
+        if index is None:
+            index = len(jobs)
+            job_index_by_fen[fen] = index
+            jobs.append(command or f"position fen {fen}")
+            boards.append(board)
+        return index
+
     for candidate in selected:
         ply = plies_by_number[candidate["ply"]]
         baseline_board = chess.Board(ply["before_fen"])
         played_board = chess.Board(ply["after_fen"])
-        jobs.append(f"position fen {ply['before_fen']}")
-        layout.append((candidate, "baseline", baseline_board))
-        jobs.append(f"position fen {ply['after_fen']}")
-        layout.append((candidate, "played", played_board))
+        layout.append((candidate, "baseline", enqueue(baseline_board)))
+        layout.append((candidate, "played", enqueue(played_board)))
         best_move = records_by_number[candidate["ply"]].get("best_move")
         if best_move:
             best_board = chess.Board(ply["before_fen"])
             best_board.push(chess.Move.from_uci(best_move))
-            jobs.append(f"position fen {ply['before_fen']} moves {best_move}")
-            layout.append((candidate, "best", best_board))
+            layout.append(
+                (
+                    candidate,
+                    "best",
+                    enqueue(
+                        best_board,
+                        f"position fen {ply['before_fen']} moves {best_move}",
+                    ),
+                )
+            )
 
     if not jobs:
         return
     outputs = await sf.run_hce_batch(jobs)
     if len(outputs) != len(jobs):
         raise RuntimeError("HCE evaluation returned an unexpected number of results.")
-
+    blended = [
+        blend_and_prune_hce(parse_eval_output(output), board)
+        for board, output in zip(boards, outputs, strict=True)
+    ]
     maps_by_ply: dict[int, dict[str, dict[str, float]]] = {}
-    for (candidate, comparison, board), output in zip(layout, outputs, strict=True):
-        raw = parse_eval_output(output)
-        maps_by_ply.setdefault(candidate["ply"], {})[comparison] = blend_and_prune_hce(
-            raw, board
-        )
+    for candidate, comparison, board_index in layout:
+        maps_by_ply.setdefault(candidate["ply"], {})[comparison] = blended[board_index]
 
     for candidate in selected:
         hce = maps_by_ply.get(candidate["ply"], {})
@@ -436,6 +456,42 @@ def _format_analyze_game_element(
     if missed:
         element["missed"] = missed
     return element
+
+
+async def build_explained_moment_evidence(
+    pgn: str, depth: int = 12, include_hce: bool = True
+) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """Return parsed plies, raw engine records, and explained-moment evidence."""
+    parsed, records = await build_key_move_evidence(pgn, depth)
+    from .explained_moments import build_explained_candidates
+
+    explained = await build_explained_candidates(
+        parsed, records, depth=depth, include_hce=include_hce
+    )
+    return parsed, records, explained
+
+
+async def verify_explained_moment_evidence(
+    parsed: dict[str, Any],
+    records: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
+    verification_depth: int,
+    include_hce: bool = True,
+) -> dict[str, list[dict[str, Any]]]:
+    """Reanalyze only finalist explained-moment positions at greater depth."""
+    if isinstance(verification_depth, bool) or not isinstance(verification_depth, int):
+        raise ValueError("verification_depth must be a positive integer.")
+    if verification_depth < 1:
+        raise ValueError("verification_depth must be a positive integer.")
+    from .explained_moments import verify_explained_candidates
+
+    return await verify_explained_candidates(
+        parsed,
+        records,
+        candidates,
+        verification_depth=verification_depth,
+        include_hce=include_hce,
+    )
 
 
 def _score_search_info(

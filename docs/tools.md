@@ -167,16 +167,39 @@ Sample output:
 
 ## `identify_key_moves`
 
-Accepts exactly one legal PGN, an optional positive integer `depth` (default `12`), and an optional boolean `include_hce` (default `true`). The tool runs Stockfish itself: it evaluates every main-line ply with NNUE at the requested depth, derives each ply's best move, best and second-best evaluations (the second-best is unavailable when the position has a single legal move), and the played move's evaluation (a game-ending move is scored as a synthesized terminal result), then selects commentary-worthy plies. When `include_hce` is `true` it also computes White-relative blended HCE comparisons for each selected ply's pre-move baseline, played-move result, and best-move result; when `false` it runs no HCE evaluation and omits both HCE delta fields. Empty, malformed, illegal, or multi-game PGNs and non-positive `depth` or non-boolean `include_hce` raise a clear input error before any engine analysis.
+Accepts exactly one legal PGN, optional positive `depth` (default `12`), optional boolean `include_hce` (default `true`), and optional `selection_mode` (`commentary` or `explained`, default `commentary`). Explained mode also accepts optional positive `verification_depth`; supplying it with commentary mode is an error. The tool runs Stockfish itself: it evaluates every main-line ply with NNUE at the requested depth, retains the best, second-best (when available), and played move evaluations and principal variations (capped at six plies), and records legal-move counts plus synthesized terminal evaluations for game-ending moves. Empty, malformed, illegal, or multi-game PGNs and invalid controls raise a clear input error before engine analysis. When `include_hce` is `true`, White-relative blended HCE comparisons use unique canonical positions; when `false`, no HCE evaluation runs and both HCE delta fields are omitted.
 
-It returns a chronological JSON array of selected plies with `ply`, the played SAN `move`, best UCI `analysis_move`, primary `type`, `priority`, and `delta_w`. Available values include `sharpness`, `swing`, `best_eval`, `played_eval`, and mover-perspective `nnue_eval_change_cp`; material-equal moments may carry `tags: ["positional_shift"]`. When HCE is enabled, `hce_deltas` (played minus baseline) and `missed_hce_deltas` (played minus best) are included when those comparisons are available. Delta-W, Sharpness, and Swing use `W(e) = 1 / (1 + 10^(-e / 4.0))` for `e = score_cp / 100`; positive mate scores map to `1.0` and negative mate scores to `0.0`. Delta-W and Sharpness are mover-relative, while Swing is White-relative. Primary types are `major_blunder_turning_point` (`delta_w > 0.25`), `brilliant_only_move` (`delta_w < 0.02` and `sharpness > 0.30`), `missed_opportunity` (`delta_w > 0.12`), and `evaluation_swing` (`swing > 0.20`). Selection is capped at `ceil(15 * ceil(plies / 2) / 40)` moments, reserves qualifying positional shifts across represented phases when possible, and never invents a moment to meet the target.
+### Commentary mode (default)
 
-Sample input:
+The existing whole-game selection contract is unchanged. It returns a chronological JSON array of selected plies with `ply`, played SAN `move`, best UCI `analysis_move`, primary `type`, `priority`, and `delta_w`. Available values include `sharpness`, `swing`, `best_eval`, `played_eval`, and mover-perspective `nnue_eval_change_cp`; material-equal moments may carry `tags: ["positional_shift"]`, which marks a played-move evaluation loss and is not evidence of a good positional plan. When HCE is enabled, `hce_deltas` (played minus baseline) and `missed_hce_deltas` (played minus best) are included when available. Delta-W, Sharpness, and Swing use `W(e) = 1 / (1 + 10^(-e / 4.0))` for `e = score_cp / 100`; positive mate scores map to `1.0` and negative mate scores to `0.0`. Delta-W and Sharpness are mover-relative, while Swing is White-relative. Primary types are `major_blunder_turning_point` (`delta_w > 0.25`), `brilliant_only_move` (`delta_w < 0.02` and `sharpness > 0.30`), `missed_opportunity` (`delta_w > 0.12`), and `evaluation_swing` (`swing > 0.20`). Selection is capped at `ceil(15 * ceil(plies / 2) / 40)` moments, reserves qualifying positional-shift candidates across represented phases when possible, and never invents a moment to meet the target.
+
+### Explained-moment mode
+
+`selection_mode: "explained"` returns only qualified short-form-video candidates, ordered by descending `clip_score` then ascending `ply`; no phase-reservation step can displace the best clip. Each item includes `qualified`, `clip_score`, `score_components`, `penalties`, `rejection_reasons` (empty for returned items), `initial_depth`, `verification_depth`, `verification_stability`, `theme_family`, `theme_tags`, `sequence_id`, `initiating_ply`, `role`, `eligible_as_primary`, `context`, and `consequence`.
+
+`context` records `legal_moves`, `capture`, `immediate_recapture`, `en_passant`, `promotion`, `castling`, `capture_square` when applicable, `gives_check`, `gives_mate`, net mover-perspective `material_delta`, `sole_legal_reply`, `game_ending`, `last_ply`, moved piece type/value, and SAN `best_pv`/`played_pv` (each capped at six plies). `consequence` inspects up to six actual following plies and records `available_plies`, `pv_matched_plies`, `concrete_plies`, `mate_ply`, `material_recovered_ply`, `reversal_ply`, `persistent`, `immediate_reversal`, and `assessment`.
+
+The five normalized score components are `outcome_relevance` (0.25), `non_obviousness` (0.25), `theme_clarity` (0.20), `visible_consequence` (0.20), and `verification_stability` (0.10) inside `clip_score = clamp01(weighted sum - penalties)`. Qualification requires `clip_score >= 0.60`, `non_obviousness >= 0.40`, `theme_clarity >= 0.40`, and `visible_consequence >= 0.40`, with no hard gate. Hard rejection reasons include `forced_reply`, `terminal_move_without_consequence`, `trivial_recapture`, `routine_capture`, `no_clear_strategic_theme`, `routine_opening_move`, `transient_swing`, and `automatic_payoff`. Captures and recaptures remain eligible when an independent check, mate, promotion, fork/double attack, sacrifice, defensive purpose, or dominant strategic theme supports them. Quiet best or near-best moves can qualify as strategic candidates through board geometry or a dominant non-material HCE feature even without evaluation loss or `positional_shift`.
+
+Tactical sequences share `sequence_id`; linked later candidates carry the initiating `initiating_ply` and `eligible_as_primary: false`, while routine payoff captures are rejected as `automatic_payoff`. If `verification_depth` is supplied, the MCP tool reanalyzes only a bounded shortlist (the strongest preliminary candidates plus their linked initiators, at most eight) and returns the verified candidates. Disappeared or weakened claims receive reduced `verification_stability`, explicit penalties, and are rejected when unconfirmed. Direct Python callers can reuse existing evidence with `build_explained_moment_evidence` and `verify_explained_moment_evidence` from `chess_lens_mcp.key_moves`.
+
+Sample commentary input:
 
 ```json
 {
   "pgn": "[Result \"*\"]\n\n1. e4 e5 2. Qh5 Nc6 3. Qxf7+ Kxf7 *",
   "depth": 12,
+  "include_hce": true
+}
+```
+
+Sample explained-mode input:
+
+```json
+{
+  "pgn": "[Result \"*\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 d6 6. f3 *",
+  "selection_mode": "explained",
+  "verification_depth": 18,
   "include_hce": true
 }
 ```

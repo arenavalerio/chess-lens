@@ -1,6 +1,6 @@
 """FastMCP tool registrations for chess analysis."""
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import chess
 import chess.engine
@@ -9,6 +9,7 @@ from pydantic import Field
 
 from .engine import sf
 from .evaluation import blend_and_prune_hce, compute_hce_deltas, parse_eval_output
+from .explained_moments import select_mcp_verification_subset
 from .key_moves import (
     _attach_analyze_game_hce,
     _attach_key_move_hce,
@@ -16,7 +17,9 @@ from .key_moves import (
     _format_analyze_game_element,
     _score_search_info,
     _select_key_move_candidates,
+    build_explained_moment_evidence,
     build_key_move_evidence,
+    verify_explained_moment_evidence,
 )
 from .parsing import _validated_board, parse_pgn_game
 
@@ -245,12 +248,44 @@ async def identify_key_moves(
     pgn: str,
     depth: Annotated[int, Field(strict=True, ge=1)] = 12,
     include_hce: Annotated[bool, Field(strict=True)] = True,
+    selection_mode: Literal["commentary", "explained"] = "commentary",
+    verification_depth: Annotated[int | None, Field(strict=True, ge=1)] = None,
 ) -> list[dict[str, Any]]:
-    """Select commentary-worthy plies by computing NNUE and HCE evidence from a PGN."""
+    """Select commentary or explained-moment candidates with NNUE/HCE evidence."""
     if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
         raise ValueError("depth must be a positive integer.")
     if not isinstance(include_hce, bool):
         raise ValueError("include_hce must be a boolean.")
+    if selection_mode not in ("commentary", "explained"):
+        raise ValueError("selection_mode must be 'commentary' or 'explained'.")
+    if verification_depth is not None:
+        if (
+            isinstance(verification_depth, bool)
+            or not isinstance(verification_depth, int)
+            or verification_depth < 1
+        ):
+            raise ValueError("verification_depth must be a positive integer.")
+        if selection_mode != "explained":
+            raise ValueError(
+                "verification_depth is only supported with selection_mode='explained'."
+            )
+
+    if selection_mode == "explained":
+        parsed, records, explained = await build_explained_moment_evidence(
+            pgn, depth, include_hce
+        )
+        candidates = explained["candidates"]
+        if verification_depth is not None and candidates:
+            subset = select_mcp_verification_subset(candidates)
+            verified = await verify_explained_moment_evidence(
+                parsed,
+                records,
+                subset,
+                verification_depth,
+                include_hce,
+            )
+            return verified["candidates"]
+        return candidates
 
     parsed, records = await build_key_move_evidence(pgn, depth)
     candidates = []

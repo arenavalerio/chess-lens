@@ -353,6 +353,10 @@ class TestKeyMoveEvidenceBuilder:
             "best_eval": {"score_cp": 30},
             "second_eval": {"score_cp": 20},
             "played_eval": {"score_cp": 25},
+            "best_pv": ["e2e4"],
+            "second_pv": ["d2d4"],
+            "played_pv": ["e7e5"],
+            "legal_moves": 20,
         }
         assert records[1] == {
             "ply": 2,
@@ -360,6 +364,10 @@ class TestKeyMoveEvidenceBuilder:
             "best_eval": {"score_cp": 25},
             "second_eval": {"score_cp": 10},
             "played_eval": {"score_cp": 20},
+            "best_pv": ["e7e5"],
+            "second_pv": ["c7c5"],
+            "played_pv": ["g1f3"],
+            "legal_moves": 20,
         }
         engine.configure.assert_awaited_once_with({"Use NNUE": True})
         engine.quit.assert_awaited_once()
@@ -408,6 +416,8 @@ class TestKeyMoveEvidenceBuilder:
         terminal_ply = records[3]
         assert terminal_ply["ply"] == 4
         assert terminal_ply["played_eval"] == {"mate_in": -1}
+        assert terminal_ply["legal_moves"] > 1
+        assert "played_pv" not in terminal_ply
         # Terminal positions are not searched, so only four positions are analysed.
         assert engine.analyse.await_count == 4
 

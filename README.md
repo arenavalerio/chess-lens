@@ -12,7 +12,7 @@ A Stockfish-backed [MCP](https://modelcontextprotocol.io/) server with a single 
 
 - **Analyzing positions and plans.** Engine-backed evaluations for LLMs: validate a position, rank candidate moves, score one move, walk a whole game ply by ply, select the commentary-worthy moments, resolve a pre-move FEN from a PGN. Strength comes from Stockfish NNUE search scores, and responses stay JSON-only — no prose, no invented evaluations.
 - **Understanding the reasons for good and bad moves.** HCE evaluations: alongside the engine score, each move carries classical HCE feature deltas (space, mobility, king safety, material, threats), computed by the same engine with `Use NNUE false`.
-- **Identify key moments.** Walk a game and surface the moves worth commenting on — blunders that turn the game, brilliant only-moves, missed opportunities, and evaluation swings.
+- **Identify key moments.** Walk a game and surface the moves worth commenting on — blunders that turn the game, brilliant only-moves, missed opportunities, and evaluation swings. An opt-in `explained` selection mode adds social-clip evidence for non-triviality, visible consequences, concrete themes, tactical sequence attribution, and targeted finalist verification.
 
 ## Features
 
@@ -92,7 +92,7 @@ uv run python -m chess_lens_mcp   # or: uv run chess-lens-mcp
 The server is configured through its callers rather than environment variables:
 
 - **Engine path** — the Stockfish binary path defaults to `/usr/games/stockfish` (the `StockfishEngine` default in `src/chess_lens_mcp/engine.py`).
-- **Search depth** — selectable per call for `analyze_game` and `identify_key_moves` via `depth` (default `12`).
+- **Search depth** — selectable per call for `analyze_game` and `identify_key_moves` via `depth` (default `12`). Explained selection can reanalyze only shortlisted finalist positions with `verification_depth`.
 - **MCP connection** — register the server in your client;
 
 ## MCP Tools
@@ -104,14 +104,14 @@ The server exposes exactly five tools. Each takes a single JSON object and retur
 | `analyze_position` | Baseline HCE plus ranked legal candidate moves | FEN (or PGN + `move_number` + `color`); `candidate_count` |
 | `analyze_move` | Score one specific legal move from a position | FEN + `move_uci` (or PGN selector) |
 | `analyze_game` | Chronological per-ply timeline for a whole game | PGN; `depth` |
-| `identify_key_moves` | Select the commentary-worthy turning points | PGN; `depth`, `include_hce` |
+| `identify_key_moves` | Select commentary-worthy turning points or explained short-clip candidates | PGN; `depth`, `include_hce`, `selection_mode`, `verification_depth` |
 | `fen_from_pgn` | Resolve the position immediately before a given move | PGN; `move_number`, `color` |
 
 Full contract, including JSON samples and error rules: [`docs/tools.md`](docs/tools.md).
 
 ## Skills
 
-- **`skills/comment-game/`** — turns one legal game into a commented PGN. It calls `analyze_game` once for the per-ply skeleton and `identify_key_moves` once for turning-point classification, then uses `fen_from_pgn` with `analyze_position`/`analyze_move` only for plies that need a continuation. It writes exactly one short comment (at most 35 words) after every main-line ply, applies standard quality glyphs from centipawn-loss bands, and returns the commented PGN in chat (saving to a file only when asked).
+- **`skills/analyze-chess-game/`** — turns one legal game into a commented PGN. It calls `analyze_game` once for the per-ply skeleton and `identify_key_moves` once for turning-point classification, then uses `fen_from_pgn` with `analyze_position`/`analyze_move` only for plies that need a continuation. It writes exactly one short comment (at most 35 words) after every main-line ply, applies standard quality glyphs from centipawn-loss bands, and returns the commented PGN in chat (saving to a file only when asked). Callers can opt into `selection_mode: "explained"` for clip-first evidence.
 - **`skills/evaluate-position/`** — evaluates one validated FEN and returns `Evaluation`, `White Plans`, `Black Plans`, and `Next Move`, all grounded in returned HCE and NNUE evidence.
 
 ## License
